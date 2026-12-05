@@ -15,6 +15,17 @@
 	cursor: pointer;
 	user-select: none;
 	transition: opacity 150ms ease;
+	/* Harden against Claude DOM moves: always take a full row, wrap instead of overlapping */
+	flex-basis: 100% !important;
+	width: 100% !important;
+	min-width: 0 !important;
+	max-width: 100% !important;
+	box-sizing: border-box !important;
+	flex-wrap: wrap !important;
+	row-gap: 4px !important;
+	margin-top: 6px !important;
+	padding-left: 4px !important;
+	padding-right: 4px !important;
 }
 
 .cc-usageRow--dim {
@@ -25,8 +36,9 @@
 	display: flex;
 	align-items: center;
 	gap: 8px;
-	flex: 1;
-	min-width: 0;
+	flex: 1 1 220px;
+	min-width: 180px;
+	max-width: 100%;
 }
 
 .cc-usageGroup--single {
@@ -97,7 +109,8 @@
 
 .cc-bar--usage {
 	height: 10px;
-	flex: 1;
+	flex: 1 1 60px;
+	min-width: 60px;
 }
 
 /* Tooltips */

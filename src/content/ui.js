@@ -194,14 +194,35 @@
 			let headerReattachPending = false;
 
 			this.domObserver = new MutationObserver(() => {
-				const usageMissing = this.usageLine && !document.contains(this.usageLine);
+				const usageMissing =
+					(this.usageLine && !document.contains(this.usageLine)) ||
+					// Also re-attach if Claude moved our node page-wide (bar stuck at
+					// the viewport bottom, outside the composer).
+					(this.usageLine &&
+						document.contains(this.usageLine) &&
+						this.usageLine.getBoundingClientRect().width > window.innerWidth * 0.96 &&
+						window.innerWidth > 1100);
+				let outsideBubble = false;
+				if (this.usageLine && !usageReattachPending) {
+					const bubble = this._findInputBubble();
+					outsideBubble = !!bubble && !bubble.contains(this.usageLine);
+				}
+				if (outsideBubble && !usageReattachPending) {
+					usageReattachPending = true;
+					requestAnimationFrame(() => {
+						usageReattachPending = false;
+						this.attachUsageLine();
+					});
+				}
 				const headerMissing = !document.contains(this.headerContainer);
 
 				if (usageMissing && !usageReattachPending) {
 					usageReattachPending = true;
-					CC.waitForElement(CC.DOM.MODEL_SELECTOR_DROPDOWN, 60000).then((el) => {
+					CC.waitForElement(CC.DOM.MODEL_SELECTOR_DROPDOWN, 10000).then((el) => {
 						usageReattachPending = false;
+						// Even if old testid is gone, try new anchors.
 						if (el) this.attachUsageLine();
+						else this.attachUsageLine();
 					});
 				}
 
@@ -219,7 +240,7 @@
 		_initUsageLine() {
 			this.usageLine = document.createElement('div');
 			this.usageLine.className =
-				'text-text-400 text-[11px] cc-usageRow cc-hidden flex flex-row items-center gap-3 w-full';
+				'text-text-400 text-[11px] cc-usageRow cc-hidden flex flex-row flex-wrap items-center gap-x-3 gap-y-1 w-full';
 
 			this.sessionUsageSpan = document.createElement('span');
 			this.sessionUsageSpan.className = 'cc-usageText';
@@ -322,35 +343,230 @@
 			this.refreshProgressChrome();
 		}
 
+		_findEditor() {
+			return (
+				document.querySelector('[data-testid="chat-input"]') ||
+				document.querySelector('.ProseMirror[contenteditable="true"]') ||
+				document.querySelector('fieldset [contenteditable="true"]') ||
+				document.querySelector('main [contenteditable="true"]')
+			);
+		}
+
+		// Walk up from the editor to the first ancestor that is drawn as a visible
+		// rounded box (border or background + border-radius). That is the chat input box.
+		_findInputBubble() {
+			const editor = this._findEditor();
+			if (!editor) return null;
+			const isPainted = (cs) => {
+				const bg = cs.backgroundColor;
+				const hasBg = bg && bg !== 'transparent' && !/rgba\([^)]*,\s*0\)$/.test(bg);
+				const hasBorder = parseFloat(cs.borderTopWidth) > 0 && cs.borderTopStyle !== 'none';
+				const hasShadow = cs.boxShadow && cs.boxShadow !== 'none';
+				return hasBg || hasBorder || hasShadow;
+			};
+			let cur = editor.parentElement;
+			for (let i = 0; i < 14 && cur && cur !== document.body; i++, cur = cur.parentElement) {
+				let cs;
+				try {
+					cs = window.getComputedStyle(cur);
+				} catch {
+					continue;
+				}
+				if (cs.display === 'contents' || cs.position === 'absolute' || cs.position === 'fixed') continue;
+				const w = cur.getBoundingClientRect().width;
+				if (w < 280) continue;
+				if (w > window.innerWidth * 0.95 && w > 900) break;
+				const radius = parseFloat(cs.borderTopLeftRadius) || 0;
+				if (radius >= 10 && isPainted(cs)) return cur;
+			}
+			return null;
+		}
+
+		_fitInsideBubble(bubble) {
+			let cs;
+			try {
+				cs = window.getComputedStyle(bubble);
+			} catch {
+				return;
+			}
+			const s = this.usageLine.style;
+			s.order = '99';
+			s.gridColumn = '';
+			s.flexBasis = '';
+			s.alignSelf = '';
+			s.setProperty('padding-left', '14px', 'important');
+			s.setProperty('padding-right', '14px', 'important');
+			s.setProperty('padding-bottom', '8px', 'important');
+			if (cs.display.includes('grid')) {
+				s.gridColumn = '1 / -1';
+			} else if (cs.display.includes('flex')) {
+				if (cs.flexDirection.startsWith('row')) {
+					if (cs.flexWrap === 'nowrap') bubble.style.flexWrap = 'wrap';
+					s.flexBasis = '100%';
+				} else {
+					s.flexBasis = 'auto';
+					s.alignSelf = 'stretch';
+				}
+			}
+		}
+
 		attachUsageLine() {
 			if (!this.usageLine) return;
-			const modelSelector = document.querySelector(CC.DOM.MODEL_SELECTOR_DROPDOWN);
-			if (!modelSelector) return;
-			const gridContainer = modelSelector.closest('[data-testid="chat-input-grid-container"]');
-			const gridArea = modelSelector.closest('[data-testid="chat-input-grid-area"]');
-			const findToolbarRow = (el, stopAt) => {
-				let cur = el;
-				while (cur && cur !== document.body) {
-					if (stopAt && cur === stopAt) break;
-					if (cur !== el && cur.nodeType === 1) {
-						const style = window.getComputedStyle(cur);
-						if (style.display === 'flex' && style.flexDirection === 'row') {
-							const buttons = cur.querySelectorAll('button').length;
-							if (buttons > 1) return cur;
-						}
-					}
-					cur = cur.parentElement;
+
+			// 0. Preferred: the visible rounded input box ("bubble") around the editor.
+			const bubble = this._findInputBubble();
+			if (bubble) {
+				if (bubble.lastElementChild !== this.usageLine) bubble.appendChild(this.usageLine);
+				this._fitInsideBubble(bubble);
+				this.refreshProgressChrome();
+				return;
+			}
+
+			const modelSelector =
+				document.querySelector(CC.DOM.MODEL_SELECTOR_DROPDOWN) ||
+				document.querySelector('[data-testid="model-selector"]') ||
+				document.querySelector('[data-testid="chat-model-selector"]');
+			const chatInput =
+				document.querySelector('[data-testid="chat-input"]') ||
+				document.querySelector('textarea[data-testid], div[data-testid="chat-input"]');
+			const anchorBase = modelSelector || chatInput;
+			if (!anchorBase) return;
+
+			const styleOf = (el) => {
+				try {
+					return window.getComputedStyle(el);
+				} catch {
+					return null;
 				}
-				return null;
 			};
 
-			const toolbarRow =
-				(gridContainer ? findToolbarRow(modelSelector, gridArea || gridContainer) : null) ||
-				findToolbarRow(modelSelector) ||
-				modelSelector.parentElement?.parentElement?.parentElement;
-			if (!toolbarRow) return;
-			if (toolbarRow.nextElementSibling !== this.usageLine) {
-				toolbarRow.after(this.usageLine);
+			const ensureLayout = (container) => {
+				if (!container || container.nodeType !== 1) return;
+				const cs = styleOf(container);
+				if (!cs) return;
+				try {
+					// Row parent: allow our 100%-wide row to wrap below toolbar.
+					if (cs.display === 'flex' && cs.flexDirection === 'row' && cs.flexWrap === 'nowrap') {
+						container.style.flexWrap = 'wrap';
+					}
+					// Column parent (new composer): flex-basis:100% would mean full *height*,
+					// so force auto and let width:100% do the work.
+					if (cs.display === 'flex' && cs.flexDirection === 'column') {
+						this.usageLine.style.flexBasis = 'auto';
+						this.usageLine.style.alignSelf = 'stretch';
+						this.usageLine.style.order = '99';
+					} else {
+						this.usageLine.style.flexBasis = '100%';
+						this.usageLine.style.alignSelf = '';
+						this.usageLine.style.order = '';
+					}
+				} catch {
+					// ignore
+				}
+			};
+
+			const isUsableContainer = (el) => {
+				if (!el || el === document.body || el === document.documentElement) return false;
+				const cs = styleOf(el);
+				if (!cs) return false;
+				// display:contents creates no box - children leak to the grandparent.
+				if (cs.display === 'contents') return false;
+				// Absolute toolbar row - would overlap.
+				if (cs.position === 'absolute') return false;
+				let w = 0;
+				try {
+					w = el.getBoundingClientRect().width;
+				} catch {
+					return false;
+				}
+				if (w < 200) return false;
+				if (w > window.innerWidth * 0.95 && w > 900) return false;
+				if (!(el.contains(modelSelector) || (chatInput && el.contains(chatInput)) || el === chatInput)) {
+					// Must at least contain the editable input.
+					const hasInput = el.querySelector?.(
+						'textarea, [contenteditable="true"], [contenteditable=""], .ProseMirror, [data-testid="chat-input"]'
+					);
+					if (!hasInput) return false;
+				}
+				return true;
+			};
+
+			const placeInside = (container) => {
+				if (!container || !isUsableContainer(container)) return false;
+				if (container.lastElementChild !== this.usageLine) {
+					container.appendChild(this.usageLine);
+				}
+				ensureLayout(container);
+				this.refreshProgressChrome();
+				return true;
+			};
+
+			// 1. New composer has NO <form>. Primary anchor is [data-testid="chat-input"].
+			// Walk up from anchor to nearest flex-col composer box (a flex-col container).
+			const findComposerBox = (fromEl) => {
+				let cur = fromEl;
+				let blockFallback = null;
+				for (let i = 0; i < 15 && cur && cur !== document.body; i++) {
+					cur = cur.parentElement;
+					if (!cur || cur.nodeType !== 1) break;
+					const cs = styleOf(cur);
+					if (!cs) continue;
+					if (cs.display === 'contents' || cs.position === 'absolute') continue;
+					let w = 0;
+					try {
+						w = cur.getBoundingClientRect().width;
+					} catch {
+						continue;
+					}
+					if (w < 200) continue;
+					if (w > window.innerWidth * 0.95 && w > 900) continue;
+					const containsAnchor =
+						(modelSelector && cur.contains(modelSelector)) ||
+						(chatInput && cur.contains(chatInput));
+					const hasInput = cur.querySelector?.(
+						'textarea, [contenteditable="true"], [contenteditable=""], .ProseMirror, [data-testid="chat-input"]'
+					);
+					if (!containsAnchor && !hasInput) continue;
+					if (cs.display === 'flex' && cs.flexDirection === 'column') {
+						return cur; // ideal: stacks vertically, no overlap
+					}
+					if (!blockFallback && cs.display === 'block' && containsAnchor) {
+						blockFallback = cur;
+					}
+				}
+				return blockFallback;
+			};
+
+			const fromChat = chatInput ? findComposerBox(chatInput) : null;
+			if (fromChat && placeInside(fromChat)) return;
+
+			const fromModel = modelSelector ? findComposerBox(modelSelector) : null;
+			if (fromModel && placeInside(fromModel)) return;
+
+			// 2. Legacy grid containers (pre-redesign).
+			const gridContainer = modelSelector?.closest('[data-testid="chat-input-grid-container"]');
+			if (gridContainer && placeInside(gridContainer)) return;
+			const gridArea = modelSelector?.closest('[data-testid="chat-input-grid-area"]');
+			if (gridArea && placeInside(gridArea)) return;
+
+			const form = modelSelector?.closest('form');
+			if (form && placeInside(form)) return;
+
+			// 3. Last resort: old toolbar sibling, but never inside display:contents/absolute.
+			if (!modelSelector) return;
+			let cur = modelSelector.parentElement;
+			for (let i = 0; i < 8 && cur && cur !== document.body; i++) {
+				const cs = styleOf(cur);
+				if (cs && cs.display !== 'contents' && cs.position !== 'absolute' && isUsableContainer(cur)) {
+					if (cur.nextElementSibling !== this.usageLine) {
+						// Insert after toolbar's usable ancestor, not after absolute row itself.
+						cur.after(this.usageLine);
+						ensureLayout(this.usageLine.parentElement);
+						this.refreshProgressChrome();
+						return;
+					}
+				}
+				cur = cur.parentElement;
 			}
 			this.refreshProgressChrome();
 		}

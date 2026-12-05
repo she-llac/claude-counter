@@ -222,8 +222,21 @@
 		currentConversationId = getConversationId();
 
 		// Attach usage line and header independently - they have different anchor elements
-		// and CHAT_MENU_TRIGGER doesn't exist on home/new pages
-		waitForElement(CC.DOM.MODEL_SELECTOR_DROPDOWN, 60000).then((el) => {
+		// and CHAT_MENU_TRIGGER doesn't exist on home/new pages.
+		// Wait for any composer anchor, not just the old testid (Claude renames these).
+		const waitForComposer = () => {
+			const selectors = [
+				CC.DOM.MODEL_SELECTOR_DROPDOWN,
+				'[data-testid="model-selector"]',
+				'[data-testid="chat-model-selector"]',
+				'form textarea',
+				'form [contenteditable="true"]'
+			];
+			return Promise.race(
+				selectors.map((s) => waitForElement(s, 60000))
+			).then(() => document.querySelector(selectors.join(',')));
+		};
+		waitForComposer().then((el) => {
 			if (el) ui.attachUsageLine();
 		});
 		waitForElement(CC.DOM.CHAT_MENU_TRIGGER, 60000).then((el) => {
